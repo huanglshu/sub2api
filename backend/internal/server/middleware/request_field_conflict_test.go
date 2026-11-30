@@ -168,6 +168,40 @@ func TestWorkBuddyMetadataInLongConversation(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyMetadataBeyond128Messages(t *testing.T) {
+	router, bodies := newRequestFieldConflictTestRouter(allowlistAPIKey(false))
+	message := `{"role":"user","content":"hi","clientMeta":{"codebuddy.ai":{"contentBlocks":[{"_meta":{"file":"a"}}]}}}`
+	problem := `{"role":"user","content":"last","clientMeta":{"codebuddy.ai":{"contentBlocks":[{}, {"_meta":{"file":"a","file":"b"}}]}}}`
+	body := `{"model":"deepseek-v4-flash","messages":[` + strings.Repeat(message+",", 480) + problem + `]}`
+	w := doJSON(t, router, http.MethodPost, "/v1/messages", body)
+	if w.Code != http.StatusOK || len(*bodies) != 1 {
+		t.Fatalf("expected long conversation to reach handler, got %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains((*bodies)[0], `"codebuddy.ai"`) || strings.Count((*bodies)[0], `"role":"user"`) != 481 || !strings.Contains((*bodies)[0], `"content":"last"`) {
+		t.Fatal("cleaned conversation must retain all messages and remove their CodeBuddy metadata")
+	}
+}
+
+func TestWorkBuddyMetadataManyRepeatedNamespaces(t *testing.T) {
+	router, bodies := newRequestFieldConflictTestRouter(allowlistAPIKey(false))
+	body := `{"model":"m","messages":[{"role":"user","content":"hi","clientMeta":{` +
+		strings.Repeat(`"codebuddy.ai":{},`, 130) + `"codebuddy.ai":{"_meta":{"file":1,"file":2}},"keep":9007199254740993}}]}`
+	w := doJSON(t, router, http.MethodPost, "/v1/messages", body)
+	if w.Code != http.StatusOK || len(*bodies) != 1 || strings.Contains((*bodies)[0], `"codebuddy.ai"`) || !strings.Contains((*bodies)[0], `"keep":9007199254740993`) {
+		t.Fatalf("repeated namespaces must be removed without changing other values: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestWorkBuddyLongConversationStillRejectsOtherConflicts(t *testing.T) {
+	router, bodies := newRequestFieldConflictTestRouter(allowlistAPIKey(false))
+	message := `{"role":"user","clientMeta":{"codebuddy.ai":{"_meta":{"file":1,"file":2}}}}`
+	body := `{"model":"a","messages":[` + strings.Repeat(message+",", 480) + `{"role":"user","role":"assistant"}]}`
+	w := doJSON(t, router, http.MethodPost, "/v1/messages", body)
+	if w.Code != http.StatusBadRequest || len(*bodies) != 0 || !strings.Contains(w.Body.String(), "messages[480].role") {
+		t.Fatalf("duplicate role must still be rejected: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestRejectConflictingRequestFieldsErrorFormats(t *testing.T) {
 	router, _ := newRequestFieldConflictTestRouter(allowlistAPIKey(false))
 	body := `{"model":"a","contents":[],"model":"b"}`

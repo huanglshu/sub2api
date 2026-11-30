@@ -89,31 +89,48 @@ func stripCodeBuddyMessageMetadata(body []byte) []byte {
 	if !messages.IsArray() {
 		return body
 	}
-	remaining := 128
-	for i, message := range messages.Array() {
-		prefix := fmt.Sprintf("messages.%d.", i)
+	var out []byte
+	last := 0
+	messages.ForEach(func(_, message gjson.Result) bool {
+		if !message.IsObject() {
+			return true
+		}
+		var cleaned []byte
 		for _, path := range []string{
 			`clientMeta\.codebuddy\.ai`, `clientleta\.codebuddy\.ai`,
 			`clientMeta.codebuddy\.ai`, `clientleta.codebuddy\.ai`,
 			`clientMeta.codebuddy.ai`, `clientleta.codebuddy.ai`,
 		} {
-			if remaining == 0 || !message.Get(path).Exists() {
+			if cleaned == nil && !message.Get(path).Exists() {
 				continue
 			}
-			fullPath := prefix + path
-			// Repeated namespace fields are discarded too. Do not loop without a
-			// bound if a JSON path cannot be removed by sjson.
-			for remaining > 0 && gjson.GetBytes(body, fullPath).Exists() {
-				next, err := sjson.DeleteBytes(body, fullPath)
-				if err != nil || len(next) >= len(body) {
+			if cleaned == nil {
+				cleaned = []byte(message.Raw)
+			}
+			// Every successful deletion reduces the message length, including when
+			// the same namespace is repeated. There is no conversation-wide cap.
+			for gjson.GetBytes(cleaned, path).Exists() {
+				next, err := sjson.DeleteBytes(cleaned, path)
+				if err != nil || len(next) >= len(cleaned) {
 					break
 				}
-				body = next
-				remaining--
+				cleaned = next
 			}
 		}
+		if cleaned != nil && len(cleaned) < len(message.Raw) {
+			if out == nil {
+				out = make([]byte, 0, len(body))
+			}
+			out = append(out, body[last:message.Index]...)
+			out = append(out, cleaned...)
+			last = message.Index + len(message.Raw)
+		}
+		return true
+	})
+	if out == nil {
+		return body
 	}
-	return body
+	return append(out, body[last:]...)
 }
 
 // writeGatewayInvalidRequest 按入口协议输出 invalid_request_error：
