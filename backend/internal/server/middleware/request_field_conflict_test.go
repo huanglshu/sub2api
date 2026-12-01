@@ -103,6 +103,7 @@ func TestWorkBuddyMessageMetadataIsStrippedBeforeConflictCheck(t *testing.T) {
 		{"nested namespace", `"clientMeta":{"keep":1,"codebuddy.ai":{"contentBlocks":[{"meta":{"file":1,"file":2}}]}}`, `"clientMeta":{"keep":1}`},
 		{"nested path", `"clientleta":{"codebuddy":{"ai":{"meta":{"file":1,"file":2}}},"keep":1}`, `"clientleta":{"codebuddy":{},"keep":1}`},
 		{"flat namespace", `"clientMeta.codebuddy.ai":{"meta":{"file":1,"file":2}}`, ""},
+		{"partially flat namespace", `"clientMeta.codebuddy":{"ai":{"meta":{"file":1,"file":2}},"keep":1}`, `"clientMeta.codebuddy":{"keep":1}`},
 		{"repeated namespace", `"clientMeta":{"codebuddy.ai":{"a":1},"codebuddy.ai":{"a":2},"keep":1}`, `"clientMeta":{"keep":1}`},
 		{"escaped namespace", `"clientMeta":{"codebuddy\u002eai":{"meta":{"file":1,"file":2}}}`, `"clientMeta":{}`},
 	} {
@@ -199,6 +200,22 @@ func TestWorkBuddyLongConversationStillRejectsOtherConflicts(t *testing.T) {
 	w := doJSON(t, router, http.MethodPost, "/v1/messages", body)
 	if w.Code != http.StatusBadRequest || len(*bodies) != 0 || !strings.Contains(w.Body.String(), "messages[480].role") {
 		t.Fatalf("duplicate role must still be rejected: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestWorkBuddyChatCompletionsLongConversation(t *testing.T) {
+	router, bodies := newRequestFieldConflictTestRouter(allowlistAPIKey(false))
+	message := `{"role":"user","content":"hi","clientMeta":{"codebuddy.ai":{"contentBlocks":[{"_meta":{"file":"a"}}]}}}`
+	problem := `{"role":"user","content":"last","clientMeta":{"codebuddy.ai":{"contentBlocks":[{}, {"_meta":{"file":"a","file":"b"}}]}}}`
+	body := `{"model":"deepseek-v4-flash","messages":[` + strings.Repeat(message+",", 480) + problem + `]}`
+	w := doJSON(t, router, http.MethodPost, "/v1/chat/completions", body)
+	if w.Code != http.StatusOK || len(*bodies) != 1 || strings.Contains((*bodies)[0], `"codebuddy.ai"`) || strings.Count((*bodies)[0], `"role":"user"`) != 481 {
+		t.Fatalf("long conversation must reach handler with metadata removed: %d %s", w.Code, w.Body.String())
+	}
+	bad := `{"model":"a","model":"b","messages":[` + problem + `]}`
+	w = doJSON(t, router, http.MethodPost, "/v1/chat/completions", bad)
+	if w.Code != http.StatusBadRequest || len(*bodies) != 1 {
+		t.Fatalf("duplicate model must still be rejected: %d %s", w.Code, w.Body.String())
 	}
 }
 

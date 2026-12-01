@@ -58,7 +58,7 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 			body = doc
 		}
 		field, conflict := requestmodel.ConflictingField(c.GetHeader("Content-Type"), body)
-		if conflict && c.Request.URL != nil && (strings.HasSuffix(c.Request.URL.Path, "/messages") || strings.HasSuffix(c.Request.URL.Path, "/messages/count_tokens")) {
+		if conflict && c.Request.URL != nil && (strings.HasSuffix(c.Request.URL.Path, "/messages") || strings.HasSuffix(c.Request.URL.Path, "/messages/count_tokens") || strings.HasSuffix(c.Request.URL.Path, "/chat/completions")) {
 			cleaned := stripCodeBuddyMessageMetadata(body)
 			if len(cleaned) != len(body) {
 				body = cleaned
@@ -98,6 +98,7 @@ func stripCodeBuddyMessageMetadata(body []byte) []byte {
 		var cleaned []byte
 		for _, path := range []string{
 			`clientMeta\.codebuddy\.ai`, `clientleta\.codebuddy\.ai`,
+			`clientMeta\.codebuddy.ai`, `clientleta\.codebuddy.ai`,
 			`clientMeta.codebuddy\.ai`, `clientleta.codebuddy\.ai`,
 			`clientMeta.codebuddy.ai`, `clientleta.codebuddy.ai`,
 		} {
