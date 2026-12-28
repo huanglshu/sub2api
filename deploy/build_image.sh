@@ -13,12 +13,13 @@ echo "SCRIPT_DIR: ${SCRIPT_DIR}"
 echo "REPO_ROOT: ${REPO_ROOT}"
 echo "VERSION: ${VERSION}"
 echo "IMAGE_NAME: ${IMAGE_NAME}"
-docker build -t ${IMAGE_NAME} \
+docker buildx build --load -t ${IMAGE_NAME} \
+    --build-arg BUILDPLATFORM=linux/amd64 \
     --build-arg GOPROXY=https://goproxy.cn,direct \
     --build-arg GOSUMDB=sum.golang.google.cn \
     --build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
     --build-arg NODE_IMAGE=harbor.gdalpha.com/alpha-tools/nodejs:24.14.0-alpine3.23 \
-    --build-arg GOLANG_IMAGE=harbor.gdalpha.com/alpha-tools/golang:1.27.4-alpine \
+    --build-arg GOLANG_IMAGE=golang:1.27.5-alpine \
     -f "${REPO_ROOT}/Dockerfile" \
     "${REPO_ROOT}"
 docker push ${IMAGE_NAME}
