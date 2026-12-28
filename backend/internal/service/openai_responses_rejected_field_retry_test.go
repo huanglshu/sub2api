@@ -18,6 +18,82 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+const rejectedWebSearchContentTypesError = `{"error":{"code":"validation_error","message":"The 'search_content_types' field is not supported for web search tools.","type":"invalid_request_error"}}`
+
+func TestNormalizeOpenAIResponsesRejectedWebSearchContentTypes(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.3-astra","search_content_types":"top","input":[{"type":"message","search_content_types":"input"}],"tools":[{"type":"web_search","search_content_types":["text"],"filters":{"allowed_domains":["example.com"]}},{"type":"web_search_preview","search_content_types":null},{"type":"function","name":"search","search_content_types":"keep","parameters":{"search_content_types":"nested"}},{"type":"x_search","search_content_types":"keep"}]}`)
+	retry, reason, changed, err := normalizeOpenAIResponsesRejectedFieldRetryBody(http.StatusBadRequest, body, []byte(rejectedWebSearchContentTypesError))
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "web search content types rejection", reason)
+	require.JSONEq(t, `{"model":"gpt-6.3-astra","search_content_types":"top","input":[{"type":"message","search_content_types":"input"}],"tools":[{"type":"web_search","filters":{"allowed_domains":["example.com"]}},{"type":"web_search_preview"},{"type":"function","name":"search","search_content_types":"keep","parameters":{"search_content_types":"nested"}},{"type":"x_search","search_content_types":"keep"}]}`, string(retry))
+
+	for _, tc := range []struct {
+		name, response string
+		status         int
+	}{
+		{"different error", `{"error":{"message":"The 'search_content_types' field must be an array for web search tools."}}`, http.StatusBadRequest},
+		{"conflicting param", `{"error":{"message":"The 'search_content_types' field is not supported for web search tools.","param":"tools[0].filters"}}`, http.StatusBadRequest},
+		{"server failure", rejectedWebSearchContentTypesError, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retry, _, changed, err := normalizeOpenAIResponsesRejectedFieldRetryBody(tc.status, body, []byte(tc.response))
+			require.NoError(t, err)
+			require.False(t, changed)
+			require.Nil(t, retry)
+		})
+	}
+	_, _, changed, err = normalizeOpenAIResponsesRejectedFieldRetryBody(http.StatusBadRequest, retry, []byte(rejectedWebSearchContentTypesError))
+	require.NoError(t, err)
+	require.False(t, changed)
+
+	wsError := []byte(`{"type":"error","error":{"code":"validation_error","message":"The 'search_content_types' field is not supported for web search tools.","type":"invalid_request_error"}}`)
+	status := openAIWSRejectedFieldRetryHTTPStatus(wsError)
+	require.Equal(t, http.StatusBadRequest, status)
+	_, _, changed, err = normalizeOpenAIResponsesRejectedFieldRetryBody(status, body, wsError)
+	require.NoError(t, err)
+	require.True(t, changed)
+}
+
+func TestOpenAIGatewayRetriesRejectedWebSearchContentTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		account     func() *Account
+		oauth       bool
+		passthrough bool
+	}{
+		{"api key", newOpenAIRejectedFieldTestAccount, false, false},
+		{"oauth", newOpenAIOAuthNamespaceTestAccount, true, false},
+		{"oauth passthrough", newOpenAIOAuthNamespaceTestAccount, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-6.3-astra","stream":false,"instructions":"test","input":[{"type":"message","role":"user","content":"hello"}],"tools":[{"type":"web_search","search_content_types":["text"],"search_context_size":"medium"}]}`)
+			success := `{"output":[],"usage":{"input_tokens":1,"output_tokens":1}}`
+			if tc.oauth {
+				success = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\ndata: [DONE]\n\n"
+			}
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{
+				newOpenAIRejectedFieldTestResponse(http.StatusBadRequest, rejectedWebSearchContentTypesError),
+				newOpenAIRejectedFieldTestResponse(http.StatusOK, success),
+			}}
+			if tc.oauth {
+				upstream.responses[1].Header.Set("Content-Type", "text/event-stream")
+			}
+			account := tc.account()
+			if tc.passthrough {
+				account.Extra = map[string]any{"openai_passthrough": true}
+			}
+			result, err := newOpenAIRejectedFieldTestService(upstream).Forward(context.Background(), newOpenAIRejectedFieldTestContext(body), account, body)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Len(t, upstream.bodies, 2)
+			require.True(t, gjson.GetBytes(upstream.bodies[0], "tools.0.search_content_types").Exists())
+			require.False(t, gjson.GetBytes(upstream.bodies[1], "tools.0.search_content_types").Exists())
+			require.Equal(t, "medium", gjson.GetBytes(upstream.bodies[1], "tools.0.search_context_size").String())
+		})
+	}
+}
+
 func TestOpenAIResponsesRejectedFieldRetryStateRejectsDuplicateBodyAndCap(t *testing.T) {
 	initialBody := []byte(`{"model":"gpt-5.5"}`)
 	state := newOpenAIResponsesRejectedFieldRetryState(initialBody)
