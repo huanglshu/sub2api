@@ -132,6 +132,13 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(responseBody)))
 	message := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(responseBody)))
 	param := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.param").String()))
+	// Some Responses upstreams reject a newer web search option without an
+	// indexed parameter. Preserve it on the first request for upstreams that
+	// support it, and only remove it after this specific validation error.
+	if message == "the 'search_content_types' field is not supported for web search tools." &&
+		(param == "" || param == "search_content_types") {
+		return removeOpenAIResponsesRejectedWebSearchContentTypes(body)
+	}
 	if code == "invalid_function_parameters" &&
 		openAIResponsesToolParametersParamPattern.MatchString(param) &&
 		openAIResponsesMissingSchemaTypePattern.MatchString(message) {
@@ -202,6 +209,37 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 		return removeOpenAIResponsesRejectedReasoningContentAtIndex(body, index)
 	}
 	return nil, "", false, nil
+}
+
+func removeOpenAIResponsesRejectedWebSearchContentTypes(body []byte) ([]byte, string, bool, error) {
+	tools := gjson.GetBytes(body, "tools")
+	if !tools.IsArray() {
+		return nil, "", false, nil
+	}
+	out := body
+	changed := false
+	var deleteErr error
+	tools.ForEach(func(key, tool gjson.Result) bool {
+		toolType := tool.Get("type").String()
+		if (toolType != "web_search" && !strings.HasPrefix(toolType, "web_search_")) ||
+			!tool.Get("search_content_types").Exists() {
+			return true
+		}
+		path := fmt.Sprintf("tools.%d.search_content_types", key.Int())
+		out, deleteErr = sjson.DeleteBytes(out, path)
+		if deleteErr != nil {
+			return false
+		}
+		changed = true
+		return true
+	})
+	if deleteErr != nil {
+		return nil, "", false, fmt.Errorf("delete rejected web search content types: %w", deleteErr)
+	}
+	if !changed {
+		return nil, "", false, nil
+	}
+	return out, "web search content types rejection", true, nil
 }
 
 func isExplicitOpenAIResponsesFieldRejection(code, message string) bool {
